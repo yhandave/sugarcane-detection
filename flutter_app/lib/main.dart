@@ -5,18 +5,23 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:image/image.dart' as image;
+import 'package:shared_preferences/shared_preferences.dart';
 
 const _configuredPredictionServerUrl = String.fromEnvironment(
   'PREDICTION_SERVER_URL',
 );
 
-String get _predictionServerUrl {
-  if (_configuredPredictionServerUrl.isNotEmpty) {
-    return _configuredPredictionServerUrl;
-  }
-  return defaultTargetPlatform == TargetPlatform.android
-      ? 'http://192.168.1.19:8000'
-      : 'http://127.0.0.1:8000';
+const _defaultPredictionServerUrl = 'http://192.168.0.172:8000';
+
+bool _isLoopbackServerUrl(String value) {
+  final uri = Uri.tryParse(value);
+  if (uri == null || uri.host.isEmpty) return false;
+  final host = uri.host.toLowerCase();
+  return host == 'localhost' ||
+      host == '127.0.0.1' ||
+      host == '::1' ||
+      host.startsWith('127.');
 }
 
 String _imageExtension(String value) {
@@ -31,14 +36,28 @@ String _imageExtension(String value) {
   return '.jpg';
 }
 
+Uint8List _prepareImageForPrediction(Uint8List bytes) {
+  final decoded = image.decodeImage(bytes);
+  if (decoded == null) return bytes;
+
+  final prepared = image.copyResize(
+    decoded,
+    width: decoded.width >= decoded.height ? 768 : null,
+    height: decoded.height > decoded.width ? 768 : null,
+  );
+  return Uint8List.fromList(image.encodeJpg(prepared, quality: 72));
+}
+
 class _DiseaseInfo {
   const _DiseaseInfo({
     required this.about,
+    this.scientificName,
     required this.symptoms,
     required this.actions,
   });
 
   final String about;
+  final String? scientificName;
   final List<String> symptoms;
   final List<String> actions;
 }
@@ -79,6 +98,7 @@ const _diseaseInfo = <String, _DiseaseInfo>{
     ],
   ),
   'Grassy Shoot': _DiseaseInfo(
+    scientificName: 'Candidatus Phytoplasma sacchari',
     about:
         'Grassy shoot is a disease that causes sugarcane to grow many thin shoots that look like grass.',
     symptoms: [
@@ -95,6 +115,7 @@ const _diseaseInfo = <String, _DiseaseInfo>{
     ],
   ),
   'Mosaic': _DiseaseInfo(
+    scientificName: 'Sugarcane Mosaic Virus (SCMV)',
     about:
         'Mosaic is a viral disease that causes light and dark green patches on sugarcane leaves.',
     symptoms: [
@@ -111,6 +132,7 @@ const _diseaseInfo = <String, _DiseaseInfo>{
     ],
   ),
   'Red Rot': _DiseaseInfo(
+    scientificName: 'Colletotrichum falcatum',
     about:
         'Red rot is a fungal disease that damages the inside of sugarcane stalks.',
     symptoms: [
@@ -127,6 +149,7 @@ const _diseaseInfo = <String, _DiseaseInfo>{
     ],
   ),
   'Smut': _DiseaseInfo(
+    scientificName: 'Sporisorium scitamineum',
     about:
         'Smut is a fungal disease that causes a long, black, whip-like growth on sugarcane.',
     symptoms: [
@@ -144,6 +167,7 @@ const _diseaseInfo = <String, _DiseaseInfo>{
     ],
   ),
   'Yellow Leaf': _DiseaseInfo(
+    scientificName: 'Sugarcane Yellow Leaf Virus (SCYLV)',
     about:
         'Yellow leaf is a disease that causes sugarcane leaves to turn yellow.',
     symptoms: [
@@ -245,15 +269,42 @@ class _ClassifierPageState extends State<ClassifierPage> {
   bool _loading = false;
   bool _showSplash = true;
   int _selectedTab = 0;
+  late String _predictionServerUrl;
   final List<_PredictionRecord> _history = [];
   Timer? _splashTimer;
 
   @override
   void initState() {
     super.initState();
-    _splashTimer = Timer(const Duration(seconds: 3), () {
+    _predictionServerUrl = _configuredPredictionServerUrl.isNotEmpty
+        ? _configuredPredictionServerUrl
+        : (defaultTargetPlatform == TargetPlatform.android
+              ? _defaultPredictionServerUrl
+              : 'http://127.0.0.1:8000');
+    _loadServerUrl();
+    _splashTimer = Timer(const Duration(seconds: 1), () {
       if (mounted) setState(() => _showSplash = false);
     });
+  }
+
+  Future<void> _loadServerUrl() async {
+    final preferences = await SharedPreferences.getInstance();
+    final savedUrl = preferences.getString('prediction_server_url');
+    if (defaultTargetPlatform == TargetPlatform.android &&
+        savedUrl != null &&
+        _isLoopbackServerUrl(savedUrl)) {
+      await preferences.remove('prediction_server_url');
+      if (!mounted) return;
+      setState(() {
+        _predictionServerUrl = _defaultPredictionServerUrl;
+      });
+      return;
+    }
+    if (savedUrl != null && savedUrl.isNotEmpty && mounted) {
+      setState(() {
+        _predictionServerUrl = savedUrl;
+      });
+    }
   }
 
   @override
@@ -284,7 +335,7 @@ class _ClassifierPageState extends State<ClassifierPage> {
 
       controller = CameraController(
         cameras.first,
-        ResolutionPreset.high,
+        kIsWeb ? ResolutionPreset.high : ResolutionPreset.medium,
         enableAudio: false,
       );
       await controller.initialize();
@@ -293,35 +344,56 @@ class _ClassifierPageState extends State<ClassifierPage> {
       final image = await showDialog<XFile>(
         context: context,
         barrierDismissible: false,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Capture Photo'),
-          content: _buildCameraPreview(controller!),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
+        builder: (dialogContext) => Dialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 24,
+            vertical: 24,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: kIsWeb ? 960 : 520),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Capture Photo',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 12),
+                  Center(child: _buildCameraPreview(controller!)),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.of(dialogContext).pop(),
+                        child: const Text('Cancel'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.icon(
+                        onPressed: () async {
+                          final capturedImage = await controller!.takePicture();
+                          if (dialogContext.mounted) {
+                            Navigator.of(dialogContext).pop(capturedImage);
+                          }
+                        },
+                        icon: const Icon(Icons.camera),
+                        label: const Text('Take Photo'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-            FilledButton.icon(
-              onPressed: () async {
-                final capturedImage = await controller!.takePicture();
-                if (dialogContext.mounted) {
-                  Navigator.of(dialogContext).pop(capturedImage);
-                }
-              },
-              icon: const Icon(Icons.camera),
-              label: const Text('Take Photo'),
-            ),
-          ],
+          ),
         ),
       );
       if (image == null) return;
 
       final bytes = await image.readAsBytes();
-      await _useImage(
-        bytes,
-        image.name,
-        _imageExtension(image.name),
-      );
+      await _useImage(bytes, image.name, _imageExtension(image.name));
     } on Object catch (error) {
       if (mounted) {
         setState(() => _error = 'Could not access the camera: $error');
@@ -332,26 +404,31 @@ class _ClassifierPageState extends State<ClassifierPage> {
   }
 
   Widget _buildCameraPreview(CameraController controller) {
-    final previewSize = controller.value.previewSize;
+    if (kIsWeb) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth.isFinite
+              ? constraints.maxWidth.clamp(320.0, 960.0)
+              : 960.0;
+          final aspectRatio = controller.value.aspectRatio > 0
+              ? controller.value.aspectRatio
+              : 16 / 9;
+          return SizedBox(
+            width: width,
+            child: AspectRatio(
+              aspectRatio: aspectRatio,
+              child: CameraPreview(controller),
+            ),
+          );
+        },
+      );
+    }
+
     final isPortrait =
         MediaQuery.orientationOf(context) == Orientation.portrait;
     return SizedBox(
-      width: double.infinity,
-      height: kIsWeb ? 420 : 320,
-      child: ClipRect(
-        child: FittedBox(
-          fit: BoxFit.cover,
-          child: SizedBox(
-            width: isPortrait
-                ? (previewSize?.height ?? 720)
-                : (previewSize?.width ?? 1280),
-            height: isPortrait
-                ? (previewSize?.width ?? 1280)
-                : (previewSize?.height ?? 720),
-            child: CameraPreview(controller),
-          ),
-        ),
-      ),
+      width: isPortrait ? 300 : 420,
+      child: CameraPreview(controller),
     );
   }
 
@@ -375,16 +452,59 @@ class _ClassifierPageState extends State<ClassifierPage> {
   Future<void> _predict(Uint8List bytes, String extension) async {
     setState(() => _loading = true);
     try {
-      final response = await http
-          .post(
-            Uri.parse('$_predictionServerUrl/predict'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'image': base64Encode(bytes),
-              'extension': _imageExtension(extension),
-            }),
-          )
-          .timeout(const Duration(seconds: 60));
+      final preparedBytes = await compute(_prepareImageForPrediction, bytes);
+      final serverUrls = <String>[_predictionServerUrl];
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        serverUrls.addAll([
+          _defaultPredictionServerUrl,
+          'http://10.0.2.2:8000',
+        ]);
+        serverUrls.remove(_predictionServerUrl);
+        serverUrls.insert(0, _predictionServerUrl);
+      }
+      final uniqueServerUrls = serverUrls.toSet().toList();
+
+      http.Response? response;
+      String? successfulServerUrl;
+      Object? requestError;
+      for (final serverUrl in uniqueServerUrls) {
+        try {
+          response = await http
+              .post(
+                Uri.parse('$serverUrl/predict'),
+                headers: {'Content-Type': 'application/json'},
+                body: jsonEncode({
+                  'image': base64Encode(preparedBytes),
+                  'extension': _imageExtension(extension),
+                }),
+              )
+              .timeout(const Duration(seconds: 12));
+          if (response.statusCode != 200) {
+            requestError = Exception(
+              'Server $serverUrl returned HTTP ${response.statusCode}.',
+            );
+            response = null;
+            continue;
+          }
+          successfulServerUrl = serverUrl;
+          break;
+        } on Object catch (error) {
+          requestError = error;
+        }
+      }
+      if (response == null) {
+        throw requestError ?? Exception('Prediction server unavailable.');
+      }
+      final workingServerUrl = successfulServerUrl;
+      if (workingServerUrl != null &&
+          workingServerUrl != _predictionServerUrl &&
+          mounted) {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setString('prediction_server_url', workingServerUrl);
+        setState(() {
+          _predictionServerUrl = workingServerUrl;
+        });
+      }
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (response.statusCode != 200 || body['error'] != null) {
         throw Exception(body['error'] ?? 'Prediction failed.');
@@ -412,6 +532,19 @@ class _ClassifierPageState extends State<ClassifierPage> {
         );
       });
     } on Object catch (error) {
+      final message = error.toString();
+      if (message.contains('No route to host') ||
+          message.contains('OS Error: 113') ||
+          message.contains('Network is unreachable')) {
+        setState(
+          () => _error =
+              'Cannot reach the prediction server at $_predictionServerUrl. '
+              'Connect the tablet and laptop to the same Wi-Fi network, '
+              'disable Wi-Fi/Client Isolation in the router settings, and '
+              'open the server URL in the tablet browser.',
+        );
+        return;
+      }
       setState(
         () => _error = 'Could not connect to the prediction server: $error',
       );
@@ -446,6 +579,24 @@ class _ClassifierPageState extends State<ClassifierPage> {
               ],
             ),
             const SizedBox(height: 8),
+            if (info.scientificName != null) ...[
+              Text(
+                'Scientific name',
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                info.scientificName!,
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  fontStyle: FontStyle.italic,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
             Text(info.about),
             const SizedBox(height: 16),
             Row(
@@ -668,8 +819,9 @@ class _ClassifierPageState extends State<ClassifierPage> {
                     const SizedBox(height: 10),
                     Text(
                       'No image selected',
-                      style: Theme.of(context).textTheme.titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w600),
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                     const SizedBox(height: 4),
                     const Text('Choose an image to begin'),
@@ -778,10 +930,7 @@ class _ClassifierPageState extends State<ClassifierPage> {
     );
   }
 
-  Widget _buildHistoryDetails(
-    BuildContext context,
-    _PredictionRecord record,
-  ) {
+  Widget _buildHistoryDetails(BuildContext context, _PredictionRecord record) {
     final theme = Theme.of(context);
     final info = _diseaseInfo[record.disease];
     final possibleText =
@@ -836,6 +985,17 @@ class _ClassifierPageState extends State<ClassifierPage> {
             ),
           ),
           const SizedBox(height: 6),
+          if (info.scientificName != null) ...[
+            Text(
+              'Scientific name: ${info.scientificName}',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontStyle: FontStyle.italic,
+                fontWeight: FontWeight.w700,
+                color: theme.colorScheme.primary,
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
           Text(info.about),
           const SizedBox(height: 18),
           Text(
@@ -1023,9 +1183,7 @@ class _ClassifierPageState extends State<ClassifierPage> {
                             ),
                           ),
                           const SizedBox(height: 6),
-                          const Text(
-                            'Your completed scans will appear here.',
-                          ),
+                          const Text('Your completed scans will appear here.'),
                         ],
                       ),
                     ),
@@ -1108,7 +1266,9 @@ class _ClassifierPageState extends State<ClassifierPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Delete all history?'),
-        content: const Text('All predictions from this session will be removed.'),
+        content: const Text(
+          'All predictions from this session will be removed.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -1171,48 +1331,50 @@ class _ClassifierPageState extends State<ClassifierPage> {
       body: _selectedTab == 1
           ? _buildHistoryPage(context)
           : LayoutBuilder(
-        builder: (context, constraints) {
-          final isWideWeb = kIsWeb && constraints.maxWidth >= 900;
-          return Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: isWideWeb ? 1180 : 720),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 20, 16, 28),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildPageHeader(context),
-                    if (isWideWeb)
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+              builder: (context, constraints) {
+                final isWideWeb = kIsWeb && constraints.maxWidth >= 900;
+                return Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: isWideWeb ? 1180 : 720,
+                    ),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(16, 20, 16, 28),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Expanded(
-                            child: Column(
+                          _buildPageHeader(context),
+                          if (isWideWeb)
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                _buildImageCard(context),
-                                const SizedBox(height: 10),
-                                _buildImageActions(context),
+                                Expanded(
+                                  child: Column(
+                                    children: [
+                                      _buildImageCard(context),
+                                      const SizedBox(height: 10),
+                                      _buildImageActions(context),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 24),
+                                Expanded(child: _buildAnalysisPanel(context)),
                               ],
-                            ),
-                          ),
-                          const SizedBox(width: 24),
-                          Expanded(child: _buildAnalysisPanel(context)),
+                            )
+                          else ...[
+                            _buildImageCard(context),
+                            const SizedBox(height: 10),
+                            _buildImageActions(context),
+                            const SizedBox(height: 20),
+                            _buildAnalysisPanel(context),
+                          ],
                         ],
-                      )
-                    else ...[
-                      _buildImageCard(context),
-                      const SizedBox(height: 10),
-                      _buildImageActions(context),
-                      const SizedBox(height: 20),
-                      _buildAnalysisPanel(context),
-                    ],
-                  ],
-                ),
-              ),
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
-          );
-        },
-      ),
       bottomNavigationBar: _buildBottomNavigation(context),
     );
   }

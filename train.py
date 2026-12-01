@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import random
+import shutil
 from pathlib import Path
 
 from ultralytics import YOLO
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-DATASET_DIR = PROJECT_ROOT / "dataset"
+DEFAULT_DATASET_DIR = PROJECT_ROOT / "dataset"
+CLEAN_DATASET_DIR = PROJECT_ROOT / "dataset-clean"
+DATASET_DIR = CLEAN_DATASET_DIR if CLEAN_DATASET_DIR.is_dir() else DEFAULT_DATASET_DIR
 DEFAULT_MODEL = PROJECT_ROOT / "yolo11n-cls.pt"
 OUTPUT_DIR = PROJECT_ROOT / "runs" / "classify"
 TRAINED_MODEL = OUTPUT_DIR / "sugarcane-classifier" / "weights" / "best.pt"
@@ -22,6 +27,58 @@ EXPECTED_CLASSES = {
     "Yellow Leaf",
 }
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+
+
+def clean_dataset() -> None:
+    if not DEFAULT_DATASET_DIR.exists():
+        raise FileNotFoundError(f"Dataset not found: {DEFAULT_DATASET_DIR}")
+
+    CLEAN_DATASET_DIR.mkdir(parents=True, exist_ok=True)
+    for split_name in ("train", "val", "test"):
+        split_dir = CLEAN_DATASET_DIR / split_name
+        if split_dir.is_dir():
+            shutil.rmtree(split_dir)
+        split_dir.mkdir(parents=True, exist_ok=True)
+
+    for class_name in sorted(EXPECTED_CLASSES):
+        unique_images: dict[str, Path] = {}
+        for split in ("train", "val", "test"):
+            source_class_dir = DEFAULT_DATASET_DIR / split / class_name
+            if not source_class_dir.is_dir():
+                raise FileNotFoundError(f"Missing class folder: {source_class_dir}")
+            for image_path in sorted(source_class_dir.iterdir()):
+                if not image_path.is_file() or image_path.suffix.lower() not in IMAGE_EXTENSIONS:
+                    continue
+                digest = hashlib.sha256(image_path.read_bytes()).hexdigest()
+                unique_images.setdefault(digest, image_path)
+
+        if not unique_images:
+            raise ValueError(f"No images found for class: {class_name}")
+
+        shuffled = list(unique_images.items())
+        random.Random(42).shuffle(shuffled)
+        train_count = int(len(shuffled) * 0.70)
+        val_count = int(len(shuffled) * 0.15)
+
+        split_images = {
+            "train": shuffled[:train_count],
+            "val": shuffled[train_count:train_count + val_count],
+            "test": shuffled[train_count + val_count:],
+        }
+
+        for split_name, entries in split_images.items():
+            target_class_dir = CLEAN_DATASET_DIR / split_name / class_name
+            target_class_dir.mkdir(parents=True, exist_ok=True)
+            for digest, image_path in entries:
+                shutil.copy2(image_path, target_class_dir / f"{digest[:12]}_{image_path.name}")
+
+    for split_name in ("train", "val", "test"):
+        split_dir = CLEAN_DATASET_DIR / split_name
+        for target_class_dir in list(split_dir.iterdir()):
+            if target_class_dir.is_dir() and target_class_dir.name not in EXPECTED_CLASSES:
+                shutil.rmtree(target_class_dir)
+
+    print(f"Leakage-cleaned dataset created at: {CLEAN_DATASET_DIR}")
 
 
 def validate_dataset() -> None:
@@ -65,16 +122,24 @@ def validate_dataset() -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train or evaluate the sugarcane classifier.")
+    parser.add_argument(
+        "--clean-dataset",
+        action="store_true",
+        help="Remove exact duplicate images across test, val, and train splits.",
+    )
     parser.add_argument("--evaluate", action="store_true", help="Evaluate on the test split.")
     parser.add_argument("--model", help="Model path for evaluation.")
-    parser.add_argument("--epochs", type=int, default=100)
-    parser.add_argument("--batch", type=int, default=16)
+    parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--imgsz", type=int, default=224)
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    if args.clean_dataset:
+        clean_dataset()
+        return
     validate_dataset()
 
     if args.evaluate:
@@ -117,6 +182,14 @@ def main() -> None:
         auto_augment="randaugment",
         erasing=0.25,
         fliplr=0.5,
+        flipud=0.1,
+        degrees=10,
+        translate=0.1,
+        scale=0.2,
+        dropout=0.2,
+        cos_lr=True,
+        seed=42,
+        deterministic=True,
     )
     print(
         "Training complete. Model: "

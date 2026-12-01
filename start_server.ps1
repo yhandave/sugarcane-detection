@@ -9,3 +9,4 @@ if (-not (Test-Path $python)) {
 }
 
 & $python server.py
+2

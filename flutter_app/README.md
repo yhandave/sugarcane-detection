@@ -27,10 +27,11 @@ flutter run
 The server must be running before selecting or capturing an image. Its health
 endpoint is available at `http://127.0.0.1:8000/health`.
 
-For a physical Android device, the app uses this computer's current LAN
-address (`192.168.1.19`) by default. The phone and computer must be on the
-same Wi-Fi network. If the computer's address changes, replace it with the
-new LAN IP and rebuild/reinstall the APK:
+For a physical Android device, open the settings icon in the app and enter
+the computer's current LAN address. The tablet and computer must be on the
+same Wi-Fi network. The configured address is saved on the device.
+
+Example build when the laptop has IP `192.168.1.19`:
 
 ```powershell
 flutter build apk --release --dart-define=PREDICTION_SERVER_URL=http://192.168.1.19:8000
@@ -43,10 +44,15 @@ flutter run --dart-define=PREDICTION_SERVER_URL=http://10.0.2.2:8000
 ```
 
 Before testing, start the server and verify `http://192.168.1.19:8000/health`
-opens from the phone's browser. Allow Python/port 8000 through Windows
-Firewall if it cannot be opened. Keep the computer and phone on the same
-network; `127.0.0.1` in an installed APK refers to the phone, not the
+opens from the tablet browser. Allow Python/port 8000 through Windows
+Firewall if it cannot be opened. Keep the computer and tablet on the same
+network; `127.0.0.1` in an installed APK refers to the tablet, not the
 computer.
+
+If the server URL is reachable from the tablet browser but the app reports
+"No route to host," disable AP/Client/Guest isolation in the Wi-Fi router
+settings. Router isolation prevents devices on the same Wi-Fi from
+communicating with each other.
 
 In VS Code, run the **Run Sugarcane classifier** task to start both processes
 when using an emulator or desktop.
