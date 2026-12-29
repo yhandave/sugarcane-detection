@@ -90,7 +90,7 @@ def predict_image(image: Image.Image) -> dict[str, object]:
     }
 
 
-class PredictionHandler(BaseHTTPRequestHandler):
+class handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path in {"/", "/health"}:
             self._send_json({"status": "ok", "service": "sugarcane prediction server"})
@@ -149,9 +149,6 @@ class PredictionHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
 
-handler = PredictionHandler
-
-
 if __name__ == "__main__":
     print("Prediction server listening on all network interfaces at port 8000")
-    ThreadingHTTPServer(("0.0.0.0", 8000), PredictionHandler).serve_forever()
+    ThreadingHTTPServer(("0.0.0.0", 8000), handler).serve_forever()
