@@ -1,0 +1,7 @@
+{
+  "buildCommand": null,
+  "outputDirectory": "flutter_app/build/web",
+  "cleanUrls": true,
+  "trailingSlash": false,
+  "framework": null
+}

@@ -17,7 +17,7 @@ if (-not (Test-Path '.venv\Scripts\python.exe')) {
 
 Write-Host 'Installing required packages...'
 & .venv\Scripts\python.exe -m pip install --upgrade pip
-& .venv\Scripts\python.exe -m pip install -r requirements.txt
+& .venv\Scripts\python.exe -m pip install -r requirements-training.txt
 
 Write-Host ''
 Write-Host 'Setup complete.'

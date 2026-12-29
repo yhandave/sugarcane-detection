@@ -11,6 +11,10 @@ From the repository root, install the Python environment once:
 .\setup.ps1
 ```
 
+The setup script installs the packages in `requirements-training.txt`;
+`requirements.txt` contains only the smaller dependencies needed by the
+Vercel prediction function.
+
 Start the prediction server in one terminal and leave it running:
 
 ```powershell
@@ -56,3 +60,21 @@ communicating with each other.
 
 In VS Code, run the **Run Sugarcane classifier** task to start both processes
 when using an emulator or desktop.
+
+## Deploy the web app to Vercel
+
+The repository includes a Vercel-ready Flutter web build and an ONNX
+serverless prediction API. The web app uses `/api/predict` automatically.
+
+From the repository root:
+
+```powershell
+cd flutter_app
+flutter build web --release
+cd ..
+npx vercel login
+npx vercel --prod
+```
+
+Vercel imports the compiled app from `flutter_app/build/web` and runs
+`api/predict.py` as the prediction endpoint.

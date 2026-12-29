@@ -408,9 +408,11 @@ class _ClassifierPageState extends State<ClassifierPage> {
     super.initState();
     _predictionServerUrl = _configuredPredictionServerUrl.isNotEmpty
         ? _configuredPredictionServerUrl
-        : (defaultTargetPlatform == TargetPlatform.android
-              ? _defaultPredictionServerUrl
-              : 'http://127.0.0.1:8000');
+        : (kIsWeb
+              ? '/api'
+              : (defaultTargetPlatform == TargetPlatform.android
+                    ? _defaultPredictionServerUrl
+                    : 'http://127.0.0.1:8000'));
     _loadServerUrl();
     _splashTimer = Timer(const Duration(seconds: 1), () {
       if (mounted) setState(() => _showSplash = false);
@@ -420,6 +422,15 @@ class _ClassifierPageState extends State<ClassifierPage> {
   Future<void> _loadServerUrl() async {
     final preferences = await SharedPreferences.getInstance();
     final savedUrl = preferences.getString('prediction_server_url');
+    if (kIsWeb) {
+      if (!mounted) return;
+      setState(() {
+        _predictionServerUrl = _configuredPredictionServerUrl.isNotEmpty
+            ? _configuredPredictionServerUrl
+            : '/api';
+      });
+      return;
+    }
     if (defaultTargetPlatform == TargetPlatform.android &&
         savedUrl != null &&
         _isLoopbackServerUrl(savedUrl)) {
@@ -605,9 +616,12 @@ class _ClassifierPageState extends State<ClassifierPage> {
       Object? requestError;
       for (final serverUrl in uniqueServerUrls) {
         try {
+          final predictionUri = kIsWeb && !serverUrl.startsWith('http')
+              ? Uri.base.resolve('$serverUrl/predict')
+              : Uri.parse('$serverUrl/predict');
           response = await http
               .post(
-                Uri.parse('$serverUrl/predict'),
+                predictionUri,
                 headers: {'Content-Type': 'application/json'},
                 body: jsonEncode({
                   'image': base64Encode(preparedBytes),

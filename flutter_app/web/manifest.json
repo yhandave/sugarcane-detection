@@ -1,11 +1,11 @@
 {
-    "name": "flutter_app",
-    "short_name": "flutter_app",
+    "name": "kalamAI Sugarcane Detection",
+    "short_name": "kalamAI",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "Sugarcane disease classification app",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
