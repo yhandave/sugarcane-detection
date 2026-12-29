@@ -48,6 +48,134 @@ Uint8List _prepareImageForPrediction(Uint8List bytes) {
   return Uint8List.fromList(image.encodeJpg(prepared, quality: 72));
 }
 
+List<int>? _readImageDimensions(Uint8List bytes) {
+  final decoded = image.decodeImage(bytes);
+  if (decoded == null) return null;
+  return [decoded.width, decoded.height];
+}
+
+List<double> _parseFocusBox(Object? value) {
+  if (value is! List ||
+      value.length != 4 ||
+      value.any((coordinate) => coordinate is! num)) {
+    throw const FormatException(
+      'Prediction server returned an invalid focus box.',
+    );
+  }
+  final box = value
+      .map((coordinate) => (coordinate as num).toDouble())
+      .toList();
+  if (box.any(
+        (coordinate) =>
+            !coordinate.isFinite || coordinate < 0 || coordinate > 1,
+      ) ||
+      box[0] >= box[2] ||
+      box[1] >= box[3]) {
+    throw const FormatException(
+      'Prediction server returned an invalid focus box.',
+    );
+  }
+  return box;
+}
+
+List<List<double>>? _parseFocusBoxes(Object? value) {
+  if (value == null) return null;
+  if (value is! List) {
+    throw const FormatException(
+      'Prediction server returned invalid focus boxes.',
+    );
+  }
+  return value.map((box) => _parseFocusBox(box)).toList();
+}
+
+class _FocusBoxesPainter extends CustomPainter {
+  const _FocusBoxesPainter({
+    required this.boxes,
+    required this.sourceSize,
+    required this.label,
+  });
+
+  static const _colors = [
+    Color(0xFF00B8D9),
+    Color(0xFFE83E8C),
+    Color(0xFFFFB300),
+    Color(0xFF7B61FF),
+    Color(0xFF27AE60),
+  ];
+
+  final List<List<double>> boxes;
+  final Size sourceSize;
+  final String label;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final fittedImage = applyBoxFit(BoxFit.contain, sourceSize, size);
+    final imageRect = Alignment.center.inscribe(
+      fittedImage.destination,
+      Offset.zero & size,
+    );
+    for (var index = 0; index < boxes.length; index++) {
+      final box = boxes[index];
+      final color = _colors[index % _colors.length];
+      final boxRect = Rect.fromLTRB(
+        imageRect.left + box[0] * imageRect.width,
+        imageRect.top + box[1] * imageRect.height,
+        imageRect.left + box[2] * imageRect.width,
+        imageRect.top + box[3] * imageRect.height,
+      );
+      canvas.drawRect(
+        boxRect,
+        Paint()
+          ..color = color.withValues(alpha: 0.18)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawRect(
+        boxRect,
+        Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3,
+      );
+
+      final tagText = TextPainter(
+        text: TextSpan(
+          text: '$label focus',
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout(maxWidth: imageRect.width);
+      final tagWidth = (tagText.width + 10)
+          .clamp(0.0, imageRect.width)
+          .toDouble();
+      final tagHeight = (tagText.height + 6)
+          .clamp(0.0, imageRect.height)
+          .toDouble();
+      final tagLeft = boxRect.left
+          .clamp(imageRect.left, imageRect.right - tagWidth)
+          .toDouble();
+      final tagTop = (boxRect.top - tagHeight)
+          .clamp(imageRect.top, imageRect.bottom - tagHeight)
+          .toDouble();
+      canvas.drawRect(
+        Rect.fromLTWH(tagLeft, tagTop, tagWidth, tagHeight),
+        Paint()..color = color,
+      );
+      tagText.paint(canvas, Offset(tagLeft + 5, tagTop + 3));
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _FocusBoxesPainter oldDelegate) =>
+      oldDelegate.boxes != boxes ||
+      oldDelegate.sourceSize != sourceSize ||
+      oldDelegate.label != label;
+}
+
 class _DiseaseInfo {
   const _DiseaseInfo({
     required this.about,
@@ -260,9 +388,11 @@ class ClassifierPage extends StatefulWidget {
 
 class _ClassifierPageState extends State<ClassifierPage> {
   Uint8List? _imageBytes;
+  Size? _imageSize;
   String? _fileName;
   String? _prediction;
   double? _confidence;
+  List<List<double>>? _focusBoxes;
   String? _possiblePrediction;
   double? _possibleConfidence;
   String? _error;
@@ -437,11 +567,17 @@ class _ClassifierPageState extends State<ClassifierPage> {
     String fileName,
     String extension,
   ) async {
+    final dimensions = await compute(_readImageDimensions, bytes);
+    if (!mounted) return;
     setState(() {
       _imageBytes = bytes;
+      _imageSize = dimensions == null
+          ? null
+          : Size(dimensions[0].toDouble(), dimensions[1].toDouble());
       _fileName = fileName;
       _prediction = null;
       _confidence = null;
+      _focusBoxes = null;
       _possiblePrediction = null;
       _possibleConfidence = null;
       _error = null;
@@ -514,9 +650,11 @@ class _ClassifierPageState extends State<ClassifierPage> {
       final possiblePrediction = body['possibleClassName'] as String?;
       final possibleConfidence = (body['possibleConfidence'] as num?)
           ?.toDouble();
+      final focusBoxes = _parseFocusBoxes(body['focusBoxes']);
       setState(() {
         _prediction = prediction;
         _confidence = confidence;
+        _focusBoxes = focusBoxes;
         _possiblePrediction = possiblePrediction;
         _possibleConfidence = possibleConfidence;
         _history.insert(
@@ -677,9 +815,11 @@ class _ClassifierPageState extends State<ClassifierPage> {
   void _startNewScan() {
     setState(() {
       _imageBytes = null;
+      _imageSize = null;
       _fileName = null;
       _prediction = null;
       _confidence = null;
+      _focusBoxes = null;
       _possiblePrediction = null;
       _possibleConfidence = null;
       _error = null;
@@ -797,14 +937,43 @@ class _ClassifierPageState extends State<ClassifierPage> {
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: _imageBytes != null
-            ? ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.memory(
-                  _imageBytes!,
-                  height: 280,
-                  width: double.infinity,
-                  fit: BoxFit.contain,
-                ),
+            ? Column(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: SizedBox(
+                      height: 280,
+                      width: double.infinity,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Image.memory(_imageBytes!, fit: BoxFit.contain),
+                          if (_focusBoxes?.isNotEmpty == true &&
+                              _imageSize != null)
+                            IgnorePointer(
+                              child: CustomPaint(
+                                painter: _FocusBoxesPainter(
+                                  boxes: _focusBoxes!,
+                                  sourceSize: _imageSize!,
+                                  label: _prediction!,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (_focusBoxes?.isNotEmpty == true) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Approximate model focus regions — not confirmed disease detections.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ],
               )
             : SizedBox(
                 height: 280,
