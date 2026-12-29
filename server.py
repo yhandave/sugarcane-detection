@@ -149,6 +149,9 @@ class PredictionHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
 
+handler = PredictionHandler
+
+
 if __name__ == "__main__":
     print("Prediction server listening on all network interfaces at port 8000")
     ThreadingHTTPServer(("0.0.0.0", 8000), PredictionHandler).serve_forever()
